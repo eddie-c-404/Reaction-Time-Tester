@@ -1,0 +1,255 @@
+{\rtf1\ansi\ansicpg1252\cocoartf2870
+\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\fswiss\fcharset0 Helvetica;}
+{\colortbl;\red255\green255\blue255;}
+{\*\expandedcolortbl;;}
+\margl1440\margr1440\vieww11520\viewh8400\viewkind0
+\pard\tx720\tx1440\tx2160\tx2880\tx3600\tx4320\tx5040\tx5760\tx6480\tx7200\tx7920\tx8640\pardirnatural\partightenfactor0
+
+\f0\fs24 \cf0 #include <Wire.h>\
+#include <Adafruit_GFX.h>\
+#include <Adafruit_SSD1306.h>\
+\
+#define SCREEN_WIDTH 128\
+#define SCREEN_HEIGHT 64\
+#define OLED_RESET -1\
+#define SCREEN_ADDRESS 0x3C // Change to 0x3D if your module uses 0x3D\
+\
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);\
+\
+const uint8_t PIN_STOP   = 2; // Physical Pin 32 (PD2 / INT0) - Button 2 (React)\
+const uint8_t PIN_BUZZER = 3; // Physical Pin 1  (PD3) - 5V Active Buzzer\
+const uint8_t PIN_GREEN  = 4; // Physical Pin 2  (PD4) - D1 Green LED (Go)\
+const uint8_t PIN_RED    = 7; // Physical Pin 11 (PD7) - D2 Red LED (Ready / Foul)\
+const uint8_t PIN_START  = 8; // Physical Pin 12 (PB0) - Button 1 (Start Test)\
+const uint8_t PIN_RESET  = 9; // Physical Pin 13 (PB1) - Button 3 (Reset)\
+\
+enum GameState \{\
+  STATE_IDLE,\
+  STATE_WAITING,\
+  STATE_GO,\
+  STATE_RESULT,\
+  STATE_FOUL\
+\};\
+\
+volatile GameState currentState = STATE_IDLE;\
+volatile uint32_t goTimestampMicros = 0;\
+volatile uint32_t reactTimestampMicros = 0;\
+volatile bool stopEventPending = false;\
+\
+uint32_t waitStartMillis = 0;\
+uint32_t randomDelayMillis = 0;\
+uint32_t lastReactionMicros = 0;\
+uint32_t bestReactionMicros = 0;\
+\
+void onStopButtonISR() \{\
+  if (stopEventPending) return; // Ignore switch bounce after first falling edge\
+\
+  if (currentState == STATE_GO) \{\
+    reactTimestampMicros = micros();\
+    stopEventPending = true;\
+    currentState = STATE_RESULT;\
+  \} \
+  else if (currentState == STATE_WAITING) \{\
+    stopEventPending = true;\
+    currentState = STATE_FOUL;\
+  \}\
+\}\
+\
+void beep(uint16_t durationMs) \{\
+  digitalWrite(PIN_BUZZER, HIGH);\
+  delay(durationMs);\
+  digitalWrite(PIN_BUZZER, LOW);\
+\}\
+\
+void updateDisplay() \{\
+  display.clearDisplay();\
+  display.setTextColor(SSD1306_WHITE);\
+\
+  display.setTextSize(1);\
+  display.setCursor(0, 0);\
+  if (bestReactionMicros > 0) \{\
+    display.print("BEST: ");\
+    display.print(bestReactionMicros / 1000.0, 2);\
+    display.print(" ms");\
+  \} else \{\
+    display.print("REACTION TIMER");\
+  \}\
+  display.drawLine(0, 10, 127, 10, SSD1306_WHITE);\
+\
+  switch (currentState) \{\
+    case STATE_IDLE:\
+      display.setTextSize(2);\
+      display.setCursor(22, 22);\
+      display.print("READY?");\
+      display.setTextSize(1);\
+      display.setCursor(14, 48);\
+      display.print("Press START (B1)");\
+      break;\
+\
+    case STATE_WAITING:\
+      display.setTextSize(2);\
+      display.setCursor(16, 26);\
+      display.print("WAIT...");\
+      break;\
+\
+    case STATE_GO:\
+      display.setTextSize(3);\
+      display.setCursor(38, 24);\
+      display.print("GO!");\
+      break;\
+\
+    case STATE_RESULT: \{\
+      float reactionMs = lastReactionMicros / 1000.0;\
+      display.setTextSize(1);\
+      display.setCursor(0, 16);\
+      display.print("REACTION TIME:");\
+\
+      display.setTextSize(2);\
+      display.setCursor(0, 30);\
+      display.print(reactionMs, 2);\
+      display.print(" ms");\
+\
+      display.setTextSize(1);\
+      display.setCursor(0, 54);\
+      display.print("B1:Again  B3:Reset");\
+      break;\
+    \}\
+\
+    case STATE_FOUL:\
+      display.setTextSize(2);\
+      display.setCursor(8, 20);\
+      display.print("TOO SOON!");\
+      display.setTextSize(1);\
+      display.setCursor(12, 48);\
+      display.print("Press RESET (B3)");\
+      break;\
+  \}\
+\
+  display.display();\
+\}\
+\
+void enterIdle() \{\
+  noInterrupts();\
+  currentState = STATE_IDLE;\
+  stopEventPending = false;\
+  interrupts();\
+\
+  digitalWrite(PIN_GREEN, LOW);\
+  digitalWrite(PIN_RED, LOW);\
+  digitalWrite(PIN_BUZZER, LOW);\
+  updateDisplay();\
+\}\
+\
+void startRound() \{\
+  randomSeed(analogRead(A0) ^ micros());\
+  randomDelayMillis = random(1500, 4500); // Random delay between 1.5s and 4.5s\
+\
+  digitalWrite(PIN_GREEN, LOW);\
+  digitalWrite(PIN_RED, HIGH);\
+  beep(50);\
+\
+  noInterrupts();\
+  EIFR = bit(INTF0);\
+  stopEventPending = false;\
+  currentState = STATE_WAITING;\
+  interrupts();\
+\
+  waitStartMillis = millis();\
+  updateDisplay();\
+\}\
+\
+void setup() \{\
+  pinMode(PIN_STOP, INPUT_PULLUP);\
+  pinMode(PIN_START, INPUT_PULLUP);\
+  pinMode(PIN_RESET, INPUT_PULLUP);\
+\
+  pinMode(PIN_BUZZER, OUTPUT);\
+  pinMode(PIN_GREEN, OUTPUT);\
+  pinMode(PIN_RED, OUTPUT);\
+\
+  digitalWrite(PIN_BUZZER, LOW);\
+  digitalWrite(PIN_GREEN, LOW);\
+  digitalWrite(PIN_RED, LOW);\
+\
+  if (display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS)) \{\
+    display.clearDisplay();\
+    display.display();\
+  \}\
+\
+  attachInterrupt(digitalPinToInterrupt(PIN_STOP), onStopButtonISR, FALLING);\
+  enterIdle();\
+\}\
+\
+void loop() \{\
+  if (digitalRead(PIN_RESET) == LOW) \{\
+    delay(25); // Debounce\
+    if (digitalRead(PIN_RESET) == LOW) \{\
+      bestReactionMicros = 0; \
+      beep(40);\
+      enterIdle();\
+      while (digitalRead(PIN_RESET) == LOW); \
+    \}\
+  \}\
+\
+  // 2. Process False Start Event (Triggered by INT0 during STATE_WAITING)\
+  if (currentState == STATE_FOUL && stopEventPending) \{\
+    noInterrupts();\
+    stopEventPending = false;\
+    interrupts();\
+\
+    digitalWrite(PIN_GREEN, LOW);\
+    digitalWrite(PIN_RED, HIGH);\
+    updateDisplay();\
+    beep(400);\
+  \}\
+\
+  \
+  if (currentState == STATE_RESULT && stopEventPending) \{\
+    noInterrupts();\
+    stopEventPending = false;\
+    lastReactionMicros = reactTimestampMicros - goTimestampMicros;\
+    interrupts();\
+\
+    digitalWrite(PIN_GREEN, LOW);\
+    if (bestReactionMicros == 0 || lastReactionMicros < bestReactionMicros) \{\
+      bestReactionMicros = lastReactionMicros;\
+    \}\
+\
+    updateDisplay();\
+    beep(70);\
+    delay(50);\
+    beep(70);\
+  \}\
+\
+  // 4. Main State Machine\
+  switch (currentState) \{\
+    case STATE_IDLE:\
+    case STATE_RESULT:\
+      if (digitalRead(PIN_START) == LOW) \{\
+        delay(25); // Debounce\
+        if (digitalRead(PIN_START) == LOW) \{\
+          while (digitalRead(PIN_START) == LOW);\
+          startRound();\
+        \}\
+      \}\
+      break;\
+\
+    case STATE_WAITING:\
+      if (millis() - waitStartMillis >= randomDelayMillis) \{\
+        noInterrupts();\
+        digitalWrite(PIN_RED, LOW);\
+        digitalWrite(PIN_GREEN, HIGH);\
+        goTimestampMicros = micros();\
+        currentState = STATE_GO;\
+        interrupts();\
+\
+        updateDisplay();\
+      \}\
+      break;\
+\
+    case STATE_GO:\
+    case STATE_FOUL:\
+      break;\
+  \}\
+\}\
+}
